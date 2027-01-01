@@ -1,73 +1,61 @@
-# optiflow-mcp
+# OptiFlow MCP
 
-A single Claude Code plugin, one MCP server, one repository — not a wrapper
-around separately-installed tools. It genuinely merges the real source of
-two upstream projects into its own codebase:
+**Keep large tool results readable in Claude Code.** OptiFlow condenses repeated
+fields in tabular data, tracks context usage and saves checkpoints across
+compactions. It ships as one Claude Code plugin with an MCP server and a CLI.
 
-1. **[token-optimizer-mcp](https://github.com/ooples/token-optimizer-mcp)'s**
-   76 real `smart_*`/analytics/dashboard-monitoring MCP tools, plus its
-   `PreToolUse`/`PreCompact` enforcement hooks, ported directly into
-   `src/optimizer/` — no `npx` install, no separate process.
-2. **[headroom](https://github.com/headroomlabs-ai/headroom)'s** actual Rust
-   compression core (`SmartCrusher`) forked into `native/headroom-core/`,
-   feature-stripped, and compiled to real WebAssembly
-   (`native/headroom-wasm/`) loaded directly by the Node plugin — the genuine
-   Rust algorithm, not a rewrite. headroom's CodeCompressor and Kompress ML
-   model are reimplemented natively in TypeScript instead (`src/native/`).
-3. Five modules of its own that neither upstream tool covered: chop-style
-   Bash/CLI-output interception, session-report transcript analytics, a
-   statusline context meter, `/optiflow:compact-continue` session-handoff
-   checkpoints, and TOON conversion for large JSON/CSV/YAML payloads.
+[Install](#getting-started) · [Try the example](#try-it-on-eight-service-checks) · [Configure](docs/enabling-everything.md) · [Architecture](docs/architecture.md)
 
-Both upstream projects are still referenced as git submodules under
-`vendor/` for provenance/license text, but nothing under `src/` or `native/`
-imports from `vendor/` — see
-[`docs/ADR/0002-real-merge-not-orchestration.md`](docs/ADR/0002-real-merge-not-orchestration.md)
-for why this replaced the original orchestration-wrapper design (v1), and
-[`docs/architecture.md`](docs/architecture.md) for the full authority map and
-locked decisions.
+## Try it on eight service checks
 
-## Status
+Which service slowed down? In this [sample JSON](fixtures/services.json),
+each row repeats four field names. The TOON representation writes them once.
+The slow service is still visible on line seven.
 
-The MCP server serves **77** tools: the 76 vendored above, plus optiflow's
-own `ccr_retrieve`, which resolves the `<<ccr:HASH ...>>` markers lossy
-compression leaves behind (`src/native/ccr-tool.ts`).
+From a checkout with Node.js 18 or newer, run the bundled CLI directly.
+This example needs no package install, API key or Claude session.
 
-Both major merges are done and wired: the 76-tool + enforcement-hook merge
-from token-optimizer-mcp, and headroom's compression core (WASM SmartCrusher
-+ TS CodeCompressor/Kompress) actually called from the shipped pipeline, not
-just built in isolation. `npm run build`, `npm test`, and `npx tsc --noEmit`
-all pass — see `docs/modules.md` for per-module detail and current test
-count. Building from source needs a Rust toolchain (`rustup`, the
-`wasm32-unknown-unknown` target, `wasm-pack`) in addition to Node; a plugin
-install does not (the compiled `.wasm` is committed, same reasoning as
-`plugin/dist/`).
+```sh
+node plugin/bin/optiflow toon fixtures/services.json
+```
 
-### 0.2.0: routing is opt-in
+```text
+[8]{service,region,status,latencyMs}:
+  api-1,eu-west,healthy,20
+  api-2,eu-west,healthy,21
+  api-3,eu-west,healthy,22
+  api-4,eu-west,healthy,23
+  api-5,eu-west,healthy,24
+  api-6,eu-west,degraded,812
+  api-7,eu-west,healthy,26
+  api-8,eu-west,healthy,27
+```
 
-The `PreToolUse` router that denied built-in `Grep`/`Glob`/large `Read`/
-recursive shell searches and redirected them to `smart_*` tools is now **off
-by default** (`TOKEN_OPTIMIZER_MODE=advise` or `=enforce` turns it back on).
-Measured on real sessions, every denial cost an extra model turn while the
-redirect target was no smaller than the built-in — see
-[`docs/enabling-everything.md`](docs/enabling-everything.md#routing-enforcement-hooks--off-by-default-since-020).
-Also in 0.2.0: MCP results are serialised as compact JSON (no indentation),
-and `smart_read` no longer reports withheld chunks/truncation as tokens
-saved — only a structural rewrite (code outline) is credited.
+**587 → 255 UTF-8 bytes** for this synthetic example, excluding the final
+line ending. All eight records and their values are present. The CLI's default
+four-characters-per-token estimate is 147 → 64 here. Actual model tokenization
+and cost depend on the input and model. To try the guard, add
+`--min-savings 95` to the command. It will return the original JSON.
 
-The version bump matters on its own: Claude Code only re-installs a plugin
-whose version changed, so installs made while the version stayed at 0.1.0
-kept running the original build. After updating the marketplace, reinstall
-or update the plugin and restart the session.
+## What runs when you install it
+
+| Feature | Default behavior |
+| --- | --- |
+| MCP results | Checks outputs of at least 400 bytes. Eligible tables use TOON when there are at least five rows and estimated savings reach 30%. |
+| Lossy compression | SmartCrusher can drop detail. Use `ccr_retrieve` with a returned marker to look up cached content. Keep your original data. |
+| Session handoff | Saves local checkpoints under `.optiflow/checkpoints/`. Review them before sharing a project. |
+| Shell interception and tool routing | Both are opt-in. You can keep using built-in search and read tools. |
+
+See [configuration and trade-offs](docs/enabling-everything.md) for thresholds,
+local storage and optional features.
 
 ## Getting started
 
-Works identically in the Claude Code CLI and in the VS Code / JetBrains
-extensions — they run the same engine, so there is no separate install.
+In Claude Code, add the marketplace and install the plugin.
 
 ```
 /plugin marketplace add kristijankopacevic/optiflow-mcp
-/plugin install optiflow@optiflow
+/plugin install optiflow@optiflow-mcp
 ```
 
 Then restart the session (MCP servers and hooks are wired at startup) and
@@ -75,7 +63,7 @@ check `/mcp` — `plugin:optiflow:optiflow-optimizer` should read **Connected**.
 
 ### Requirements
 
-**Node 18 or newer**, and nothing else. The plugin ships pre-built: the
+**Node.js 18 or newer.** The plugin ships pre-built: the
 JavaScript bundles under `plugin/dist/` and the compiled `.wasm` are committed,
 so an install never runs a build, and no `node_modules` is required at runtime.
 
@@ -85,17 +73,11 @@ and degrade silently if not:
 | Accelerator | Gives you | Without it |
 |---|---|---|
 | `better-sqlite3` | cache that survives restarts | in-memory cache, per process |
-| `tiktoken` | exact token counts | heuristic estimate (chars/4) |
+| `tiktoken` | tokenizer-based counts | heuristic estimate (chars/4) |
 
 Run `optiflow doctor` to see which are active. Both need Node ≥22 to build, so
 on Ubuntu LTS (Node 18) expect them to be absent — the plugin is fully
 functional either way; compression still runs and is still measured.
-
-To enable them anyway:
-
-```bash
-cd ~/.claude/plugins/cache/optiflow-mcp/optiflow/*/ && npm install better-sqlite3 tiktoken
-```
 
 ### Linux notes
 
@@ -115,33 +97,10 @@ optiflow install --statusline # opt in to the context-meter statusline
 optiflow savings --watch     # live view of what compression actually saved
 ```
 
-To get the `optiflow` command in a normal terminal (independent of the
-plugin install, reading the same ledger), run the installer once:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/kristijankopacevic/optiflow-mcp/master/scripts/install-cli.sh | bash
-```
-
-On Windows PowerShell, use `scripts/install-cli.ps1` instead — same steps,
-native PowerShell:
-
-```powershell
-irm https://raw.githubusercontent.com/kristijankopacevic/optiflow-mcp/master/scripts/install-cli.ps1 | iex
-```
-
-Or, if you would rather read either one before running it (reasonable),
-download the script and run it yourself. After that first install,
-updating is just:
-
-```bash
-optiflow update
-```
-
-Both do the same three things, which all have to be right or you get an error
-that looks like a broken build: install from the **tarball URL** (never
-`npm install -g github:...`, which npm symlinks to a temp clone it then
-deletes), remove any stale `alias optiflow=...` shadowing the binary, and
-verify the result is actually the current build.
+The terminal CLI is optional. From a checkout, use `node plugin/bin/optiflow doctor`
+in place of `optiflow doctor`. For a global install, review and run the
+[shell installer](scripts/install-cli.sh) or [PowerShell installer](scripts/install-cli.ps1).
+Run `optiflow update` for later CLI updates.
 
 Installing the plugin alone never touches your `settings.json`; the statusline
 is explicit opt-in, backs up your settings first, and `optiflow uninstall`
@@ -150,6 +109,19 @@ and [`docs/modules.md`](docs/modules.md).
 
 For what runs by default, what is off and why, and how to turn everything on,
 see [`docs/enabling-everything.md`](docs/enabling-everything.md).
+
+## Under the hood
+
+The MCP server exposes 76 tools ported from
+[token-optimizer-mcp](https://github.com/ooples/token-optimizer-mcp) and
+OptiFlow's `ccr_retrieve`. The plugin includes the Rust SmartCrusher core
+from [headroom](https://github.com/headroomlabs-ai/headroom), compiled to
+WebAssembly. Rebuilding the WASM component requires Rust, the
+`wasm32-unknown-unknown` target and `wasm-pack`.
+
+- [Module guide](docs/modules.md)
+- [Design decision and upstream provenance](docs/ADR/0002-real-merge-not-orchestration.md)
+- [Routing changes in 0.2.0](docs/enabling-everything.md#routing-enforcement-hooks--off-by-default-since-020)
 
 ## License
 
